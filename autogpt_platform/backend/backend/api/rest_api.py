@@ -19,10 +19,12 @@ from prisma.errors import PrismaError
 import backend.api.features.admin.credit_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.store_admin_routes
+import backend.api.features.agent_training.routes as agent_training_routes
 import backend.api.features.builder
 import backend.api.features.builder.routes
 import backend.api.features.chat.routes as chat_routes
 import backend.api.features.executions.review.routes
+import backend.api.features.github_research.routes as github_research_routes
 import backend.api.features.library.db
 import backend.api.features.library.model
 import backend.api.features.library.routes
@@ -31,7 +33,9 @@ import backend.api.features.otto.routes
 import backend.api.features.postmark.postmark
 import backend.api.features.store.model
 import backend.api.features.store.routes
+import backend.api.features.taskboard.routes as taskboard_routes
 import backend.api.features.v1
+import backend.api.features.wili.routes as wili_routes
 import backend.api.features.workspace.routes as workspace_routes
 import backend.data.block
 import backend.data.db
@@ -342,6 +346,26 @@ app.include_router(
     workspace_routes.router,
     tags=["workspace"],
     prefix="/api/workspace",
+)
+app.include_router(
+    taskboard_routes.router,
+    tags=["v2", "taskboard"],
+    prefix="/api/taskboard",
+)
+app.include_router(
+    agent_training_routes.router,
+    tags=["v2", "agent-training"],
+    prefix="/api/agent-training",
+)
+app.include_router(
+    wili_routes.router,
+    tags=["v2", "wili"],
+    prefix="/api/wili",
+)
+app.include_router(
+    github_research_routes.router,
+    tags=["v2", "github-research"],
+    prefix="/api/github-research",
 )
 app.include_router(
     backend.api.features.oauth.router,

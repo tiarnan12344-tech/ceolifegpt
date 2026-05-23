@@ -70,6 +70,12 @@ model User {
   OAuthAuthorizationCodes OAuthAuthorizationCode[]
   OAuthAccessTokens       OAuthAccessToken[]
   OAuthRefreshTokens      OAuthRefreshToken[]
+
+  // Taskboard / training / knowledge base relations
+  TaskBoardTasks       TaskBoardTask[]
+  AgentTrainingUploads AgentTrainingUpload[]
+  WiliEntries          WiliEntry[]
+  GitHubResearchJobs   GitHubResearchJob[]
 }
 
 enum OnboardingStep {
@@ -1249,4 +1255,224 @@ model OAuthRefreshToken {
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
   @@index([expiresAt]) // For cleanup
+}
+
+// ----------------------------------------------------------------------------
+// Task Board: a generic queue of long-running background tasks owned by users.
+// Backs both agent training uploads and GitHub research jobs.
+// ----------------------------------------------------------------------------
+
+enum TaskBoardTaskType {
+  AGENT_TRAINING_UPLOAD
+  GITHUB_REPO_RESEARCH
+}
+
+enum TaskBoardTaskStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model TaskBoardTask {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type     TaskBoardTaskType
+  status   TaskBoardTaskStatus @default(QUEUED)
+  priority Int                 @default(0)
+
+  // Free-form human label so the board UI can render rows without joining.
+  title       String
+  description String?
+
+  // Task-type-specific input payload + result.
+  payload Json  @default("{}")
+  result  Json?
+
+  // Lifecycle timestamps
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  attempts  Int     @default(0)
+  lastError String?
+
+  // Optional FK back to the source row that enqueued this task.
+  // Both columns are nullable; exactly one is set depending on `type`.
+  agentTrainingUploadId String?              @unique
+  AgentTrainingUpload   AgentTrainingUpload? @relation(fields: [agentTrainingUploadId], references: [id], onDelete: SetNull)
+
+  gitHubResearchJobId String?            @unique
+  GitHubResearchJob   GitHubResearchJob? @relation(fields: [gitHubResearchJobId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([type, status])
+  @@index([status, priority, createdAt])
+}
+
+// ----------------------------------------------------------------------------
+// Agent training uploads: users upload artifacts (datasets, prompt corpora,
+// fine-tune examples) that get queued onto the task board for processing.
+// ----------------------------------------------------------------------------
+
+enum AgentTrainingUploadStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model AgentTrainingUpload {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Optional: training data targeted at a specific agent graph.
+  agentGraphId      String?
+  agentGraphVersion Int?
+
+  name        String
+  description String?
+
+  // Storage details for the uploaded artifact.
+  storagePath String
+  fileName    String
+  mimeType    String
+  sizeBytes   BigInt
+
+  status AgentTrainingUploadStatus @default(PENDING)
+
+  exampleCount  Int @default(0)
+  acceptedCount Int @default(0)
+  rejectedCount Int @default(0)
+
+  metadata Json @default("{}")
+
+  TaskBoardTask TaskBoardTask?
+
+  @@index([userId, status])
+  @@index([agentGraphId])
+}
+
+// ----------------------------------------------------------------------------
+// Wili: the consolidated knowledge base. Entries are produced by GitHub
+// research ingestion and (in the future) other heavy-reasoning sources. Each
+// entry carries trust + compatibility scores so downstream callers can filter
+// by quality.
+// ----------------------------------------------------------------------------
+
+enum WiliEntrySource {
+  GITHUB_REPO
+  AGENT_TRAINING
+  MANUAL
+}
+
+model WiliEntry {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Public entries (shared across all users) keep userId NULL.
+  userId String?
+  User   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  source    WiliEntrySource
+  sourceUrl String?
+  sourceRef String? // e.g. commit SHA, release tag, file path
+
+  title   String
+  summary String // short distilled summary
+  content String // full ingested content / notes
+
+  // Output of the heavy-reasoning pass. All scores are 0.0 - 1.0.
+  trustScore         Float @default(0)
+  compatibilityScore Float @default(0)
+  valueScore         Float @default(0)
+
+  // Free-form notes from the reasoner explaining why the entry was accepted
+  // and how it interacts with current infrastructure goals.
+  reasoningNotes String?
+
+  // Goals the entry was evaluated against (snapshot at ingest time).
+  evaluatedGoals String[] @default([])
+
+  tags     String[] @default([])
+  metadata Json     @default("{}")
+
+  // Soft-delete so retractions don't break downstream references.
+  isRetracted Boolean   @default(false)
+  retractedAt DateTime?
+
+  GitHubResearchJob   GitHubResearchJob? @relation(fields: [gitHubResearchJobId], references: [id], onDelete: SetNull)
+  gitHubResearchJobId String?
+
+  @@index([userId])
+  @@index([source])
+  @@index([gitHubResearchJobId])
+  @@index([trustScore])
+  @@index([compatibilityScore])
+}
+
+// ----------------------------------------------------------------------------
+// GitHub research jobs: enqueued onto the task board, fan out into one or more
+// WiliEntry rows as the system reasons through the repo against the user's
+// stated infrastructure goals.
+// ----------------------------------------------------------------------------
+
+enum GitHubResearchJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model GitHubResearchJob {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Required: the repo we're researching.
+  repoOwner String
+  repoName  String
+  repoUrl   String
+
+  // Free-form list of infrastructure goals the reasoner should align with.
+  // Snapshot at job creation so re-runs are reproducible.
+  infrastructureGoals String[] @default([])
+
+  // Minimum thresholds for an entry to be ingested into Wili.
+  minTrustScore         Float @default(0.5)
+  minCompatibilityScore Float @default(0.5)
+  minValueScore         Float @default(0.5)
+
+  status GitHubResearchJobStatus @default(QUEUED)
+
+  // High-level rollup populated as the job completes.
+  entriesIngested Int     @default(0)
+  entriesRejected Int     @default(0)
+  summary         String?
+
+  // Full reasoning trace + raw findings for audit.
+  findings Json @default("{}")
+
+  lastError String?
+
+  TaskBoardTask TaskBoardTask?
+  WiliEntries   WiliEntry[]
+
+  @@index([userId, status])
+  @@index([repoOwner, repoName])
 }
